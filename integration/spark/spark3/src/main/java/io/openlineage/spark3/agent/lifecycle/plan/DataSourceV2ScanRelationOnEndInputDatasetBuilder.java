@@ -8,6 +8,7 @@ package io.openlineage.spark3.agent.lifecycle.plan;
 import io.openlineage.client.OpenLineage.InputDataset;
 import io.openlineage.client.OpenLineage.InputDatasetFacet;
 import io.openlineage.client.dataset.DatasetCompositeFacetsBuilder;
+import io.openlineage.spark.agent.util.FacetUtils;
 import io.openlineage.spark.api.AbstractQueryPlanInputDatasetBuilder;
 import io.openlineage.spark.api.DatasetFactory;
 import io.openlineage.spark.api.OpenLineageContext;
@@ -77,8 +78,12 @@ public final class DataSourceV2ScanRelationOnEndInputDatasetBuilder
                       }
                     }));
 
-    return DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
-        factory, context, relation, datasetFacetsBuilder);
+    return DataSourceV2RelationDatasetExtractor.extract(
+        factory,
+        context,
+        relation,
+        datasetFacetsBuilder,
+        !FacetUtils.isFacetDisabled(context, "datasetVersion"));
   }
 
   @Override
