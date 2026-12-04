@@ -5,6 +5,7 @@
 
 package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 
+import io.openlineage.spark.agent.util.EventScopedCache;
 import java.util.Collections;
 import lombok.SneakyThrows;
 import org.apache.commons.lang3.reflect.FieldUtils;
@@ -37,8 +38,18 @@ final class IsolatedSparkCatalog extends SparkCatalog {
     return isolated;
   }
 
-  @SneakyThrows
+  /**
+   * Loads a table for lineage. Repeated loads of the same table while one event is built reuse the
+   * first result; see {@link EventScopedCache}.
+   */
   static Table loadTable(SparkCatalog catalog, Identifier identifier) {
+    return EventScopedCache.computeIfAbsent(
+        EventScopedCache.key(IsolatedSparkCatalog.class, catalog, identifier),
+        () -> loadTableUncached(catalog, identifier));
+  }
+
+  @SneakyThrows
+  private static Table loadTableUncached(SparkCatalog catalog, Identifier identifier) {
     if (identifier instanceof PathIdentifier
         || !(catalog.icebergCatalog() instanceof CachingCatalog)) {
       return catalog.loadTable(identifier);

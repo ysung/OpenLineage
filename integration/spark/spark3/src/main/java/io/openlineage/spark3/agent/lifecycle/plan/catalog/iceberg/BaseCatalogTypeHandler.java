@@ -6,6 +6,7 @@
 package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.util.EventScopedCache;
 import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.util.ArrayList;
@@ -122,7 +123,9 @@ abstract class BaseCatalogTypeHandler {
         TableIdentifier tableIdentifier = TableIdentifier.parse(identifier.toString());
         SparkSessionCatalog sparkCatalog = (SparkSessionCatalog) tableCatalog;
         return Optional.ofNullable(
-            IsolatedSparkCatalog.isolate(sparkCatalog.icebergCatalog()).loadTable(tableIdentifier));
+            EventScopedCache.computeIfAbsent(
+                EventScopedCache.key(IsolatedSparkCatalog.class, sparkCatalog, tableIdentifier),
+                () -> loadIsolated(sparkCatalog, tableIdentifier)));
       } else {
         log.warn(
             "Unknown catalog type: {} for identifier: {}. Expected SparkCatalog or SparkSessionCatalog.",
@@ -147,5 +150,10 @@ abstract class BaseCatalogTypeHandler {
       log.error("Unexpected error while loading table: {}", identifier, e);
       throw e;
     }
+  }
+
+  @SneakyThrows
+  private static Table loadIsolated(SparkSessionCatalog catalog, TableIdentifier identifier) {
+    return IsolatedSparkCatalog.isolate(catalog.icebergCatalog()).loadTable(identifier);
   }
 }
