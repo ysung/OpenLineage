@@ -14,6 +14,7 @@ import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.RelationHandler;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
 import io.openlineage.spark.agent.util.DatabricksUtils;
+import io.openlineage.spark.agent.util.EventScopedCache;
 import io.openlineage.spark.agent.util.PlanUtils;
 import io.openlineage.spark.api.DatasetFactory;
 import io.openlineage.spark.api.OpenLineageContext;
@@ -23,6 +24,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.spark.SparkContext;
@@ -33,6 +35,12 @@ import org.jetbrains.annotations.NotNull;
 
 @Slf4j
 public class DataSourceV2RelationDatasetExtractor {
+
+  private static final String ICEBERG_SPARK_TABLE_CLASS =
+      "org.apache.iceberg.spark.source.SparkTable";
+  // Spark 3.3+; matched by name because this module compiles against an older Spark.
+  private static final String ROW_LEVEL_OPERATION_TABLE_CLASS =
+      "org.apache.spark.sql.connector.write.RowLevelOperationTable";
 
   public static <D extends OpenLineage.Dataset> List<D> extract(
       DatasetFactory<D> datasetFactory,
@@ -83,6 +91,19 @@ public class DataSourceV2RelationDatasetExtractor {
   }
 
   private static <D extends OpenLineage.Dataset> List<D> extract(
+      DatasetFactory<D> datasetFactory,
+      OpenLineageContext context,
+      DataSourceV2Relation relation,
+      DatasetCompositeFacetsBuilder datasetFacetsBuilder,
+      VersionSource versionSource) {
+    return withPlanTable(
+        relation,
+        () ->
+            extractDatasets(
+                datasetFactory, context, relation, datasetFacetsBuilder, versionSource));
+  }
+
+  private static <D extends OpenLineage.Dataset> List<D> extractDatasets(
       DatasetFactory<D> datasetFactory,
       OpenLineageContext context,
       DataSourceV2Relation relation,
@@ -184,6 +205,11 @@ public class DataSourceV2RelationDatasetExtractor {
 
   public static Optional<DatasetIdentifier> getDatasetIdentifier(
       OpenLineageContext context, DataSourceV2Relation relation) {
+    return withPlanTable(relation, () -> resolveIdentifier(context, relation));
+  }
+
+  private static Optional<DatasetIdentifier> resolveIdentifier(
+      OpenLineageContext context, DataSourceV2Relation relation) {
 
     if (relation.identifier() == null || relation.identifier().isEmpty()) {
       // Since identifier is null, short circuit and check if we can get the dataset identifier
@@ -206,6 +232,11 @@ public class DataSourceV2RelationDatasetExtractor {
   }
 
   public static List<DatasetIdentifier> getDatasetIdentifierExtended(
+      OpenLineageContext context, DataSourceV2Relation relation) {
+    return withPlanTable(relation, () -> resolveIdentifiersExtended(context, relation));
+  }
+
+  private static List<DatasetIdentifier> resolveIdentifiersExtended(
       OpenLineageContext context, DataSourceV2Relation relation) {
     // Check if the dataset has extension lineage
     if (ExtensionDataSourceV2Utils.hasExtensionLineage(relation)) {
@@ -273,6 +304,47 @@ public class DataSourceV2RelationDatasetExtractor {
     return unityCatalogIdentifier(context, tableCatalog, identifier)
         .map(Collections::singletonList)
         .orElse(Collections.emptyList());
+  }
+
+  /**
+   * Runs {@code body} with catalog lookups of this relation's table answered by the Iceberg table
+   * the plan already holds, instead of loading it again. The table is offered only to lookups made
+   * inside {@code body}, which are this relation's own: another relation of the same table, or a
+   * lookup made without a relation, may need a different table instance (a time-travel read next to
+   * a write, for example) and still loads its own. Matched by class name so that this class never
+   * loads Iceberg classes, which are optional at runtime.
+   */
+  private static <T> T withPlanTable(DataSourceV2Relation relation, Supplier<T> body) {
+    Object table = relation.table();
+    if (table != null && ROW_LEVEL_OPERATION_TABLE_CLASS.equals(table.getClass().getName())) {
+      // MERGE, UPDATE and DELETE plans wrap the target table; the wrapped table is the one loaded
+      // for the query and the one the write commits through.
+      table = invokeTableAccessor(table);
+    }
+    if (table == null
+        || !ICEBERG_SPARK_TABLE_CLASS.equals(table.getClass().getName())
+        || relation.identifier() == null
+        || relation.identifier().isEmpty()
+        || relation.catalog() == null
+        || relation.catalog().isEmpty()) {
+      return body.get();
+    }
+    return EventScopedCache.withPinned(
+        EventScopedCache.key(
+            EventScopedCache.ICEBERG_SPARK_TABLE,
+            relation.catalog().get(),
+            relation.identifier().get()),
+        table,
+        body);
+  }
+
+  private static Object invokeTableAccessor(Object table) {
+    try {
+      return table.getClass().getMethod("table").invoke(table);
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      log.debug("Could not unwrap {}", table.getClass().getName(), e);
+      return null;
+    }
   }
 
   private static Optional<DatasetIdentifier> resolveDatasetIdentifier(

@@ -27,8 +27,8 @@ public final class DatasetVersionDatasetFacetUtils {
    * The version of an input dataset. An Iceberg input relation already holds the table the query
    * reads, so its current snapshot is taken from there instead of loading the table through the
    * catalog again on every event; a failure reading that snapshot skips the version rather than
-   * asking the catalog. Any other relation falls back to the catalog lookup. Outputs keep the
-   * catalog lookup; they are not changed here.
+   * asking the catalog. Any other relation falls back to the catalog lookup. Outputs are resolved
+   * through the catalog handler, so that the committed version is read on COMPLETE.
    */
   public static Optional<String> extractInputVersionFromDataSourceV2Relation(
       OpenLineageContext context, DataSourceV2Relation table) {

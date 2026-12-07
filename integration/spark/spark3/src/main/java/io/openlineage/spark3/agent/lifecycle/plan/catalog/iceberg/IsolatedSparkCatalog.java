@@ -39,12 +39,13 @@ final class IsolatedSparkCatalog extends SparkCatalog {
   }
 
   /**
-   * Loads a table for lineage. Repeated loads of the same table while one event is built reuse the
-   * first result; see {@link EventScopedCache}.
+   * Loads a table for lineage. A lookup made for a relation whose plan already holds the table gets
+   * that table; otherwise repeated loads of the same table while one event is built reuse the first
+   * isolated load. See {@link EventScopedCache}.
    */
   static Table loadTable(SparkCatalog catalog, Identifier identifier) {
     return EventScopedCache.computeIfAbsent(
-        EventScopedCache.key(IsolatedSparkCatalog.class, catalog, identifier),
+        EventScopedCache.key(EventScopedCache.ICEBERG_SPARK_TABLE, catalog, identifier),
         () -> loadTableUncached(catalog, identifier));
   }
 
